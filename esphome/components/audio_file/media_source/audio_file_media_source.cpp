@@ -14,7 +14,12 @@ namespace esphome::audio_file {
 ESPHOME_LOG_TAG(TAG, "audio_file_media_source");
 
 static constexpr uint32_t AUDIO_WRITE_TIMEOUT_MS = 50;
+#ifdef USE_AUDIO_AAC_SUPPORT
+// HE-AAC decoding needs a deep stack
+static constexpr size_t DECODER_TASK_STACK_SIZE = 12288;
+#else
 static constexpr size_t DECODER_TASK_STACK_SIZE = 5120;
+#endif
 static constexpr uint8_t DECODER_TASK_PRIORITY = 2;
 static constexpr uint32_t PAUSE_POLL_DELAY_MS = 20;
 static constexpr char URI_PREFIX[] = "audio-file://";
@@ -27,6 +32,10 @@ namespace {  // anonymous namespace for internal linkage
 // guards aligned, so a switch with matching #ifdefs covers all reachable cases.
 micro_decoder::AudioFileType to_micro_decoder_type(audio::AudioFileType type) {
   switch (type) {
+#ifdef USE_AUDIO_AAC_SUPPORT
+    case audio::AudioFileType::ADTS:
+      return micro_decoder::AudioFileType::AAC;
+#endif
 #ifdef USE_AUDIO_FLAC_SUPPORT
     case audio::AudioFileType::FLAC:
       return micro_decoder::AudioFileType::FLAC;

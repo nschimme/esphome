@@ -31,7 +31,9 @@ audio_ns = cg.esphome_ns.namespace("audio")
 
 AudioFile = audio_ns.struct("AudioFile")
 AudioFileType = audio_ns.enum("AudioFileType", is_class=True)
-AUDIO_FILE_TYPE_ENUM = AudioFileType.options("NONE", "WAV", "MP3", "FLAC", "OPUS")
+AUDIO_FILE_TYPE_ENUM = AudioFileType.options(
+    "NONE", "WAV", "MP3", "FLAC", "OPUS", "ADTS"
+)
 
 MICRO_DECODER_VERSION = "0.6.0"
 validate_micro_decoder_framework = require_idf_version(
@@ -48,6 +50,12 @@ MEMORY_LOCATIONS = [MEMORY_PSRAM, MEMORY_INTERNAL]
 @dataclass
 class FlacOptions:
     buffer_memory: str | None = None
+
+
+@dataclass
+class AacOptions:
+    sbr: bool | None = None
+    ps: bool | None = None
 
 
 @dataclass
@@ -71,17 +79,24 @@ class OpusOptions:
 
 @dataclass
 class AudioData:
+    aac_support: bool = False
     flac_support: bool = False
     mp3_support: bool = False
     opus_support: bool = False
     wav_support: bool = False
     micro_decoder_support: bool = False
+    aac: AacOptions = field(default_factory=AacOptions)
     flac: FlacOptions = field(default_factory=FlacOptions)
     mp3: Mp3Options = field(default_factory=Mp3Options)
     opus: OpusOptions = field(default_factory=OpusOptions)
 
 
 _get_data = core_data_accessor(DOMAIN, AudioData)
+
+
+def request_aac_support() -> None:
+    """Request AAC (ADTS) codec support for audio decoding."""
+    _get_data().aac_support = True
 
 
 def request_flac_support() -> None:
@@ -118,6 +133,9 @@ CONF_MAX_SAMPLE_RATE = "max_sample_rate"
 
 CONF_CODECS = "codecs"
 CONF_WAV = "wav"
+CONF_AAC = "aac"
+CONF_SBR = "sbr"
+CONF_PS = "ps"
 CONF_FLAC = "flac"
 CONF_MP3 = "mp3"
 CONF_OPUS = "opus"
@@ -180,8 +198,27 @@ CODEC_OPUS_SCHEMA = cv.Schema(
 
 CODEC_WAV_SCHEMA = cv.Schema({})
 
+
+def _validate_aac(config: ConfigType) -> ConfigType:
+    # Parametric stereo works on top of SBR's QMF domain
+    if config.get(CONF_PS) and config.get(CONF_SBR) is False:
+        raise cv.Invalid(f"{CONF_PS} requires {CONF_SBR}", path=[CONF_PS])
+    return config
+
+
+CODEC_AAC_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Optional(CONF_SBR): cv.boolean,
+            cv.Optional(CONF_PS): cv.boolean,
+        }
+    ),
+    _validate_aac,
+)
+
 CODECS_SCHEMA = cv.Schema(
     {
+        cv.Optional(CONF_AAC): _maybe_empty_codec(CODEC_AAC_SCHEMA),
         cv.Optional(CONF_FLAC): _maybe_empty_codec(CODEC_FLAC_SCHEMA),
         cv.Optional(CONF_MP3): _maybe_empty_codec(CODEC_MP3_SCHEMA),
         cv.Optional(CONF_OPUS): _maybe_empty_codec(CODEC_OPUS_SCHEMA),
@@ -404,11 +441,27 @@ async def to_code(config: ConfigType) -> None:
                     data.opus.pseudostack.size = size
         if CONF_WAV in codecs_config:
             data.wav_support = True
+        if (aac_config := codecs_config.get(CONF_AAC)) is not None:
+            data.aac_support = True
+            if (sbr := aac_config.get(CONF_SBR)) is not None:
+                data.aac.sbr = sbr
+            if (ps := aac_config.get(CONF_PS)) is not None:
+                data.aac.ps = ps
 
     if data.micro_decoder_support:
-        add_idf_component(name="esphome/micro-decoder", ref=MICRO_DECODER_VERSION)
+        if data.aac_support:
+            # AAC is not in a released micro-decoder yet; prototype from the fork until it is
+            add_idf_component(
+                name="esphome/micro-decoder",
+                repo="https://github.com/nschimme/micro-decoder.git",
+                ref="40593f3d805c8dba798ab4c6c984b06d93eddff2",
+            )
+            # Off by default in micro-decoder because of FAAD's LGPL license
+            add_idf_sdkconfig_option("CONFIG_MICRO_DECODER_CODEC_AAC", True)
+        else:
+            add_idf_component(name="esphome/micro-decoder", ref=MICRO_DECODER_VERSION)
 
-        # All codecs are enabled by default in micro-decoder, so disable the ones that aren't requested to save flash
+        # The other codecs are enabled by default in micro-decoder, so disable the ones that aren't requested to save flash
         if not data.flac_support:
             add_idf_sdkconfig_option("CONFIG_MICRO_DECODER_CODEC_FLAC", False)
         if not data.mp3_support:
@@ -422,6 +475,20 @@ async def to_code(config: ConfigType) -> None:
 
     # Configure each codec library.
     # Adds a define and IDF component for legacy `audio_decoder.cpp`.
+    if data.aac_support:
+        cg.add_define("USE_AUDIO_AAC_SUPPORT")
+        # Not yet published to the component registry; prototype from the fork until it is
+        add_idf_component(
+            name="micro-aac",
+            repo="https://github.com/nschimme/micro-aac.git",
+            ref="ab7a2f20a18a5cd6331443de394252f341f653c8",
+        )
+        # Without SBR, HE-AAC streams play their core layer at half the sample rate. PS is off in micro-aac by default;
+        # HE-AAC v2 streams then play as HE-AAC v1, in mono
+        if data.aac.sbr is not None:
+            add_idf_sdkconfig_option("CONFIG_MICRO_AAC_DECODER_SBR", data.aac.sbr)
+        if data.aac.ps is not None:
+            add_idf_sdkconfig_option("CONFIG_MICRO_AAC_DECODER_PS", data.aac.ps)
     if data.flac_support:
         cg.add_define("USE_AUDIO_FLAC_SUPPORT")
         add_idf_component(name="esphome/micro-flac", ref=MICRO_FLAC_VERSION)

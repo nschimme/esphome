@@ -19,6 +19,11 @@ static const uint8_t MAX_NO_OUTPUT_ITERATIONS = 32;
 
 static const uint32_t MAX_POTENTIALLY_FAILED_COUNT = 10;
 
+#ifdef USE_AUDIO_AAC_SUPPORT
+// Worst-case PCM for one AAC frame (2048 samples, stereo, 16-bit)
+static const size_t MIN_AAC_OUTPUT_BYTES = 2048 * 2 * sizeof(int16_t);
+#endif
+
 // Codecs that can hold audio back when the input ends and output it on calls with no input; e.g., microFLAC's first
 // frame of a stream with no STREAMINFO. microMP3 takes such a call as the end of the stream unless output is pending,
 // so otherwise the decoder makes it only once no more input is coming.
@@ -115,6 +120,15 @@ esp_err_t AudioDecoder::start(AudioFileType audio_file_type) {
   this->end_of_file_ = false;
 
   switch (this->audio_file_type_) {
+#ifdef USE_AUDIO_AAC_SUPPORT
+    case AudioFileType::ADTS:
+      // Keep start() cheap: the pipeline calls it before attaching the source, and the reader can finish a small
+      // file and release its ring buffer while a slow start() is still running. The AAC decoder itself is created
+      // on the first decode call.
+      this->aac_decoder_.reset();
+      this->free_buffer_required_ = MIN_AAC_OUTPUT_BYTES;
+      break;
+#endif
 #ifdef USE_AUDIO_FLAC_SUPPORT
     case AudioFileType::FLAC:
       this->flac_decoder_ = make_unique<micro_flac::FLACDecoder>();
@@ -241,6 +255,11 @@ AudioDecoderState AudioDecoder::decode(bool stop_gracefully) {
       state = FileDecoderState::IDLE;
     } else {
       switch (this->audio_file_type_) {
+#ifdef USE_AUDIO_AAC_SUPPORT
+        case AudioFileType::ADTS:
+          state = this->decode_adts_();
+          break;
+#endif
 #ifdef USE_AUDIO_FLAC_SUPPORT
         case AudioFileType::FLAC:
           state = this->decode_flac_();
@@ -303,6 +322,60 @@ AudioDecoderState AudioDecoder::decode(bool stop_gracefully) {
   }
   return AudioDecoderState::DECODING;
 }
+
+#ifdef USE_AUDIO_AAC_SUPPORT
+FileDecoderState AudioDecoder::decode_adts_() {
+  if (this->aac_decoder_ == nullptr) {
+    auto decoder = make_unique<micro_aac::AACDecoder>();
+    micro_aac_dec_config_t config;
+    micro_aac_dec_config_init(&config);
+    config.stream_format = MICRO_AAC_DEC_STREAM_ADTS;
+    // The audio pipeline only handles mono and stereo
+    config.downmix = MICRO_AAC_DEC_DOWNMIX_STEREO;
+    if (decoder->init(config) != MICRO_AAC_DEC_OK) {
+      ESP_LOGE(TAG, "AAC decoder failed to initialize");
+      return FileDecoderState::FAILED;
+    }
+    // The decoder reports the worst-case PCM size of one frame; the output buffer must fit it
+    this->free_buffer_required_ = std::max<size_t>(decoder->get_max_output_bytes(), MIN_AAC_OUTPUT_BYTES);
+    if (this->output_transfer_buffer_->capacity() < this->free_buffer_required_ &&
+        !this->output_transfer_buffer_->reallocate(this->free_buffer_required_)) {
+      return FileDecoderState::FAILED;
+    }
+    this->aac_decoder_ = std::move(decoder);
+  }
+
+  // micro-aac skips junk and keeps partial frames itself. The sample count it reports is total across channels.
+  size_t bytes_consumed = 0;
+  size_t samples_decoded = 0;
+  micro_aac_dec_status_t result = this->aac_decoder_->decode(
+      this->input_buffer_->data(), this->input_buffer_->available(), this->output_transfer_buffer_->get_buffer_end(),
+      this->output_transfer_buffer_->free(), bytes_consumed, samples_decoded);
+  this->input_buffer_->consume(bytes_consumed);
+
+  if (result == MICRO_AAC_DEC_OK) {
+    micro_aac_dec_frame_info_t info;
+    this->aac_decoder_->get_frame_info(&info);
+    if (!this->audio_stream_info_.has_value() && info.may_turn_stereo) {
+      // An HE-AAC v2 stream joined midway sounds mono until its next SBR header; drop frames until the format is known
+      return FileDecoderState::MORE_TO_PROCESS;
+    }
+    // The rate can differ from the header's when SBR doubles it, so always take it from the decoded frame
+    const audio::AudioStreamInfo stream_info(16, info.num_channels, info.sample_rate);
+    this->audio_stream_info_ = stream_info;
+    this->output_transfer_buffer_->increase_buffer_length(stream_info.samples_to_bytes(samples_decoded));
+  } else if (result == MICRO_AAC_DEC_ERR_BAD_HEADER || result == MICRO_AAC_DEC_ERR_DECODE_FAILED) {
+    // Lost sync or a corrupt frame; the decoder has skipped ahead, so retry on the next call
+    ESP_LOGW(TAG, "AAC decoder skipped a corrupt frame");
+    return FileDecoderState::POTENTIALLY_FAILED;
+  } else if (result != MICRO_AAC_DEC_ERR_UNDERFLOW) {
+    ESP_LOGE(TAG, "AAC decoder failed: %d", static_cast<int>(result));
+    return FileDecoderState::FAILED;
+  }
+
+  return FileDecoderState::MORE_TO_PROCESS;
+}
+#endif
 
 #ifdef USE_AUDIO_FLAC_SUPPORT
 FileDecoderState AudioDecoder::decode_flac_() {

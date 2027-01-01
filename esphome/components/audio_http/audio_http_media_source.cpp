@@ -27,7 +27,12 @@ static constexpr uint8_t DECODER_TASK_PRIORITY = 2;
 // A TLS handshake overflows 4 KB of reader stack: TLS 1.3 peaks at about 4.3 KB, and so does an ECDSA TLS 1.2 one on
 // ESP-IDF 6.1
 static constexpr size_t READER_TASK_STACK_SIZE = 6144;
+#ifdef USE_AUDIO_AAC_SUPPORT
+// HE-AAC decoding needs a deep stack
+static constexpr size_t DECODER_TASK_STACK_SIZE = 12288;
+#else
 static constexpr size_t DECODER_TASK_STACK_SIZE = 5120;
+#endif
 static constexpr uint32_t PAUSE_POLL_DELAY_MS = 20;
 static constexpr const char *const HTTP_URI_PREFIX = "http://";
 static constexpr const char *const HTTPS_URI_PREFIX = "https://";

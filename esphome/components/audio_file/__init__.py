@@ -98,6 +98,10 @@ def read_audio_file_and_type(file_config: ConfigType) -> tuple[bytes, MockObj]:
     with path.open("rb") as f:
         data = f.read()
 
+    # puremagic labels ADTS (AAC) as MP3. The sync word is the same, but ADTS has layer 0, which MP3 never uses.
+    if len(data) >= 7 and data[0] == 0xFF and data[1] & 0xF6 == 0xF0:
+        return data, audio.AUDIO_FILE_TYPE_ENUM["ADTS"]
+
     try:
         file_type: str = puremagic.from_string(data)
         file_type = file_type.removeprefix(".")
@@ -189,7 +193,9 @@ def _validate_supported_local_file(config: list[ConfigType]) -> list[ConfigType]
         _get_data().file_cache[str(file_config[CONF_ID])] = (data, media_file_type)
 
         media_file_type_str = str(media_file_type)
-        if media_file_type_str == str(audio.AUDIO_FILE_TYPE_ENUM["FLAC"]):
+        if media_file_type_str == str(audio.AUDIO_FILE_TYPE_ENUM["ADTS"]):
+            audio.request_aac_support()
+        elif media_file_type_str == str(audio.AUDIO_FILE_TYPE_ENUM["FLAC"]):
             audio.request_flac_support()
         elif media_file_type_str == str(audio.AUDIO_FILE_TYPE_ENUM["MP3"]):
             audio.request_mp3_support()
