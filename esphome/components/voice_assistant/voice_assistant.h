@@ -22,6 +22,9 @@
 #include "esphome/components/speaker/speaker.h"
 #endif
 #include "esphome/components/socket/socket.h"
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+#include "opus_stream.h"
+#endif
 
 #include <span>
 #include <vector>
@@ -233,6 +236,9 @@ class VoiceAssistant final : public Component {
     this->wake_word_audio_timeout_ = timeout_ms;
   }
 #endif
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  void set_opus_audio_bitrate(uint32_t opus_audio_bitrate) { this->opus_audio_bitrate_ = opus_audio_bitrate; }
+#endif
   bool is_wake_word_audio_active() const {
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
     return this->wake_word_audio_requested_ && (this->api_client_ != nullptr);
@@ -381,6 +387,13 @@ class VoiceAssistant final : public Component {
 
   // Drains the exposed microphone audio and sends it to Home Assistant over the API in one loop() pass.
   void stream_api_audio_();
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  // Start an encoder for each microphone channel. Returns false if this run has to send PCM.
+  bool start_encoders_();
+  void stop_encoders_();
+  // Like stream_api_audio_(), but sends one Opus packet per channel and message.
+  void stream_opus_audio_();
+#endif
   // Handles a pass where at least one configured channel has no audio exposed, timing out a channel that
   // stalls. See audio_channel_stall_start_.
   void handle_channel_stall_(size_t available, size_t available2);
@@ -443,6 +456,12 @@ class VoiceAssistant final : public Component {
   // prolonged one can be detected and stopped; 0 means no imbalance is currently being timed.
   uint32_t audio_channel_stall_start_{0};
 
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  OpusStream opus_stream_;
+  OpusStream opus_stream2_;
+  uint32_t opus_audio_bitrate_{0};
+#endif
+
   float volume_multiplier_;
   uint32_t conversation_timeout_;
   // Keep in sync with TTS_PLAYBACK_START_TIMEOUT_DEFAULT in __init__.py.
@@ -496,6 +515,9 @@ class VoiceAssistant final : public Component {
   bool wake_word_audio_buffering_{false};
   bool start_with_detection_{false};
   bool streaming_before_response_{false};
+#endif
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  bool opus_audio_requested_{false};
 #endif
 };
 

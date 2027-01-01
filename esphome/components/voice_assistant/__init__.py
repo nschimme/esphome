@@ -1,6 +1,7 @@
 from esphome import automation, core
 import esphome.codegen as cg
-from esphome.components import media_player, micro_wake_word, microphone, speaker
+from esphome.components import audio, media_player, micro_wake_word, microphone, speaker
+from esphome.components.const import CONF_BITRATE
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BUFFER_DURATION,
@@ -45,6 +46,7 @@ CONF_AUTO_GAIN = "auto_gain"
 CONF_NOISE_SUPPRESSION_LEVEL = "noise_suppression_level"
 CONF_VOLUME_MULTIPLIER = "volume_multiplier"
 
+CONF_OPUS_AUDIO = "opus_audio"
 CONF_MICRO_WAKE_WORD = "micro_wake_word"
 CONF_WAKE_WORD = "wake_word"
 CONF_WAKE_WORD_AUDIO = "wake_word_audio"
@@ -75,6 +77,11 @@ VoiceAssistant = voice_assistant_ns.class_("VoiceAssistant", cg.Component)
 
 Timer = voice_assistant_ns.struct("Timer")
 VoiceAssistantEvent = voice_assistant_ns.enum("VoiceAssistantEvent", True)
+
+
+def _request_opus_support(config: ConfigType) -> ConfigType:
+    audio.request_opus_support()
+    return config
 
 
 CONFIG_SCHEMA = cv.All(
@@ -113,6 +120,18 @@ CONFIG_SCHEMA = cv.All(
                         cv.positive_time_period_milliseconds, min="1ms"
                     ),
                 }
+            ),
+            # Sends Opus instead of PCM to clients that accept it
+            cv.Optional(CONF_OPUS_AUDIO): cv.All(
+                cv.Schema(
+                    {
+                        cv.Optional(CONF_BITRATE, default="32kbps"): cv.All(
+                            cv.bps, cv.int_range(min=12000, max=96000)
+                        ),
+                    }
+                ),
+                cv.only_on_esp32,
+                _request_opus_support,
             ),
             cv.Optional(CONF_VAD_THRESHOLD): cv.invalid(
                 "VAD threshold is no longer supported, as it requires the deprecated esp_adf external component. Use an i2s_audio microphone/speaker instead. Additionally, you may need to configure the audio_adc and audio_dac components depending on your hardware."
@@ -233,6 +252,10 @@ async def to_code(config: ConfigType) -> None:
                 wake_word_audio[CONF_BUFFER_DURATION], wake_word_audio[CONF_TIMEOUT]
             )
         )
+
+    if opus_audio := config.get(CONF_OPUS_AUDIO):
+        cg.add_define("USE_VOICE_ASSISTANT_OPUS_AUDIO")
+        cg.add(var.set_opus_audio_bitrate(opus_audio[CONF_BITRATE]))
 
     cg.add_optional(var.set_vad_threshold, config.get(CONF_VAD_THRESHOLD))
 

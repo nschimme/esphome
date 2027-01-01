@@ -687,6 +687,8 @@ const char *proto_enum_to_string<enums::VoiceAssistantSubscribeFlag>(enums::Voic
       return ESPHOME_PSTR("VOICE_ASSISTANT_SUBSCRIBE_API_AUDIO");
     case enums::VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO:
       return ESPHOME_PSTR("VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO");
+    case enums::VOICE_ASSISTANT_SUBSCRIBE_OPUS_AUDIO:
+      return ESPHOME_PSTR("VOICE_ASSISTANT_SUBSCRIBE_OPUS_AUDIO");
     default:
       return ESPHOME_PSTR("UNKNOWN");
   }
@@ -699,6 +701,8 @@ template<> const char *proto_enum_to_string<enums::VoiceAssistantRequestFlag>(en
       return ESPHOME_PSTR("VOICE_ASSISTANT_REQUEST_USE_VAD");
     case enums::VOICE_ASSISTANT_REQUEST_USE_WAKE_WORD:
       return ESPHOME_PSTR("VOICE_ASSISTANT_REQUEST_USE_WAKE_WORD");
+    case enums::VOICE_ASSISTANT_REQUEST_OPUS_AUDIO:
+      return ESPHOME_PSTR("VOICE_ASSISTANT_REQUEST_OPUS_AUDIO");
     default:
       return ESPHOME_PSTR("UNKNOWN");
   }

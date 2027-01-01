@@ -54,6 +54,8 @@ voice_assistant:
       channels: 0
   speaker: va_speaker_id
   micro_wake_word: mww_id
+  opus_audio:
+    bitrate: 24kbps
   wake_word_audio:
     buffer_duration: 1500ms
     timeout: 2s

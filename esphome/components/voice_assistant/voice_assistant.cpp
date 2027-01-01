@@ -47,6 +47,11 @@ static const size_t SPEAKER_BUFFER_SIZE = 16 * RECEIVE_SIZE;
 // SEND_BUFFER_SAMPLES (32 ms), so this is far longer than any legitimate gap between chunks.
 static const uint32_t AUDIO_CHANNEL_STALL_TIMEOUT_MS = 2000;
 
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+// Spreads the encoding of buffered wake word audio over several loop() passes; each pass keeps well ahead of live audio
+static constexpr uint8_t MAX_OPUS_PACKETS_PER_LOOP = 4;
+#endif
+
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
 // Room for live audio while the buffered audio is sent
 static constexpr uint32_t WAKE_WORD_AUDIO_HEADROOM_MS = 1000;
@@ -329,6 +334,54 @@ void VoiceAssistant::stream_api_audio_() {
   }
 }
 
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+bool VoiceAssistant::start_encoders_() {
+  if (!this->opus_audio_requested_) {
+    return false;
+  }
+  if (!this->opus_stream_.start(this->opus_audio_bitrate_) ||
+      ((this->mic_source2_ != nullptr) && !this->opus_stream2_.start(this->opus_audio_bitrate_))) {
+    ESP_LOGW(TAG, "Could not start the Opus encoder, sending PCM");
+    this->stop_encoders_();
+    return false;
+  }
+  return true;
+}
+
+void VoiceAssistant::stop_encoders_() {
+  this->opus_stream_.stop();
+  this->opus_stream2_.stop();
+}
+
+void VoiceAssistant::stream_opus_audio_() {
+  const bool two_channels = this->audio_source2_ != nullptr;
+  for (uint8_t i = 0; i < MAX_OPUS_PACKETS_PER_LOOP; i++) {
+    const bool ready = this->opus_stream_.fill_packet(this->audio_source_.get());
+    const bool ready2 = !two_channels || this->opus_stream2_.fill_packet(this->audio_source2_.get());
+    if (!ready || !ready2) {
+      // Send both channels together or not at all, as in stream_api_audio_()
+      this->handle_channel_stall_(ready ? 1 : 0, (two_channels && ready2) ? 1 : 0);
+      return;
+    }
+    this->audio_channel_stall_start_ = 0;
+
+    api::VoiceAssistantAudio msg;
+    msg.data = this->opus_stream_.packet();
+    msg.data_len = this->opus_stream_.packet_length();
+    if (two_channels) {
+      msg.data2 = this->opus_stream2_.packet();
+      msg.data2_len = this->opus_stream2_.packet_length();
+    }
+    if (!this->api_client_->send_message(msg)) {
+      // The packets stay ready, so the next pass retries them
+      return;
+    }
+    this->opus_stream_.clear_packet();
+    this->opus_stream2_.clear_packet();
+  }
+}
+#endif
+
 void VoiceAssistant::handle_channel_stall_(size_t available, size_t available2) {
   // Called when at least one configured channel has no audio exposed. When one channel has data and the
   // other does not, watch how long the empty channel stays starved: Home Assistant has no stream timeout
@@ -484,6 +537,10 @@ void VoiceAssistant::loop() {
       this->continue_conversation_ = false;
       if (this->silence_detection_)
         flags |= api::enums::VOICE_ASSISTANT_REQUEST_USE_VAD;
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+      if (this->start_encoders_())
+        flags |= api::enums::VOICE_ASSISTANT_REQUEST_OPUS_AUDIO;
+#endif
       api::VoiceAssistantAudioSettings audio_settings;
       audio_settings.noise_suppression_level = this->noise_suppression_level_;
       audio_settings.auto_gain = this->auto_gain_;
@@ -563,6 +620,12 @@ void VoiceAssistant::loop() {
     }
     case State::STREAMING_MICROPHONE: {
       if (this->audio_mode_ == AUDIO_MODE_API) {
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+        if (this->opus_stream_.is_active()) {
+          this->stream_opus_audio_();
+          break;
+        }
+#endif
         this->stream_api_audio_();
       } else {
         // UDP (will eventually be deprecated)
@@ -797,6 +860,9 @@ void VoiceAssistant::client_subscription(api::APIConnection *client, bool subscr
 
   this->api_client_ = client;
   this->client_generation_++;
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  this->opus_audio_requested_ = (flags & api::enums::VOICE_ASSISTANT_SUBSCRIBE_OPUS_AUDIO) != 0;
+#endif
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
   this->wake_word_audio_requested_ = (flags & api::enums::VOICE_ASSISTANT_SUBSCRIBE_WAKE_WORD_AUDIO) != 0;
   ESP_LOGD(TAG, "Wake word audio %s",
@@ -829,6 +895,20 @@ void VoiceAssistant::set_state_(State state) {
   this->state_ = state;
   ESP_LOGD(TAG, "State changed from %s to %s", LOG_STR_ARG(StateStrings::get_log_str(old_state)),
            LOG_STR_ARG(StateStrings::get_log_str(state)));
+#ifdef USE_VOICE_ASSISTANT_OPUS_AUDIO
+  switch (state) {
+    case State::START_PIPELINE:
+    case State::STARTING_PIPELINE:
+    case State::START_MICROPHONE:
+    case State::STARTING_MICROPHONE:
+    case State::STREAMING_MICROPHONE:
+      break;
+    default:
+      // The encoders only last for the run that requested them
+      this->stop_encoders_();
+      break;
+  }
+#endif
 #ifdef USE_VOICE_ASSISTANT_WAKE_WORD_AUDIO
   if (this->wake_word_audio_buffering_ && is_microphone_streaming_state(old_state) &&
       !is_microphone_streaming_state(state)) {
